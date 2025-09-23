@@ -53,6 +53,9 @@ class GaitGenerator:
                 # Trayectoria semicircular para z
                 z = self.step_height * np.sin(np.pi * t)  # Sube y baja
 
+            # INVERTIR DIRECCIONES PARA QUE EL ROBOT AVANCE
+            x = -x  # <- ¡Esta es la clave!
+
             # Coordenadas relativas al cuerpo
             # Asumimos que y=0 (no hay movimiento lateral por ahora)
             foot_positions[leg_name] = np.array(

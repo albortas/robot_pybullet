@@ -6,6 +6,8 @@ import numpy as np
 import pybullet as p
 import pybullet_data
 
+from src.GaitGenerator.gait_generator import GaitGenerator
+
 # Importamos la clase LegIK
 from src.kinematics.SpotKinematics import SpotModel
 
@@ -73,33 +75,20 @@ def main():
     # Crear el modelo cinematico de Spot
     spot = SpotModel()
 
+    # Genedor de paso
+    dt = 1.0 / 240.0  # Igual que la simulación
+    gait_gen = GaitGenerator(
+        dt=dt,
+        step_length=0.06,
+        step_height=0.03,
+        # phase_offsets=[0.0, 0.5, 0.5, 0.0],  # Trot
+        phase_offsets=[0.0, 0.25, 0.75, 0.5],  # Walk
+    )
+
     # Creamos sliders para posición y orientación del cuerpo
     body_sliders = {
-        "x": p.addUserDebugParameter("Body_X", -0.3, 0.3, 0.0),
-        "y": p.addUserDebugParameter("Body_Y", -0.3, 0.3, 0.0),
-        "z": p.addUserDebugParameter("Body_Z", -0.2, 0.2, 0.0),
-        "roll": p.addUserDebugParameter("Roll", -0.8, 0.8, 0.0),
-        "pitch": p.addUserDebugParameter("Pitch", -0.8, 0.8, 0.0),
-        "yaw": p.addUserDebugParameter("Yaw", -1.5, 1.5, 0.0),
-    }
-
-    # Creamos sliders para posición de pies RELATIVA al cuerpo
-    foot_sliders = {}
-    for leg_name in ["FL", "FR", "BL", "BR"]:
-        foot_sliders[leg_name] = {
-            "x": p.addUserDebugParameter(f"{leg_name}_X", -0.2, 0.2, 0.0),
-            "y": p.addUserDebugParameter(f"{leg_name}_Y", -0.2, 0.2, 0.0),
-            "z": p.addUserDebugParameter(f"{leg_name}_Z", -0.3, 0.0, -0.2),
-        }
-
-    # Definir las 4 patas con su tipo (LEFT/RIGHT) y offset desde base_link
-    # Estos offset son estimados - ajustados según tu URDF si es necesario
-
-    legs = {
-        "FL": {"type": "LEFT", "offset": [0.0915, 0.0394, 0.022]},  # Front Left
-        "FR": {"type": "RIGHT", "offset": [0.0915, -0.0394, 0.022]},  # Front Right
-        "BL": {"type": "LEFT", "offset": [-0.1365, 0.0394, 0.022]},  # Back Left
-        "BR": {"type": "RIGHT", "offset": [-0.1365, -0.0394, 0.022]},  # Back Right
+        "z": p.addUserDebugParameter("Body_Z", -0.25, 0.0, -0.15),
+        "pitch": p.addUserDebugParameter("Pitch", -0.3, 0.3, 0.0),
     }
 
     # Mapeo: nombre de pata -> [hip, upper_leg, lower_leg]
@@ -134,22 +123,29 @@ def main():
     print("\n▶️  Usa los sliders en la GUI para mover las articulaciones.")
     print("   Presiona Ctrl+C para salir.")
     try:
+        t = 0
         while True:
+            # Actualizar fase de gait
+            gait_gen.update()
+
             # Leer posición y orientación del cuerpo
             pos = np.array(
                 [
-                    p.readUserDebugParameter(body_sliders["x"]),
-                    p.readUserDebugParameter(body_sliders["y"]),
+                    0.0,
+                    0.0,
                     p.readUserDebugParameter(body_sliders["z"]),
                 ]
             )
             orn = np.array(
                 [
-                    p.readUserDebugParameter(body_sliders["roll"]),
+                    0.0,
                     p.readUserDebugParameter(body_sliders["pitch"]),
-                    p.readUserDebugParameter(body_sliders["yaw"]),
+                    0.0,
                 ]
             )
+
+            # Obtener posiciones deseadas de pies (relativas al cuerpo)
+            foot_positions = gait_gen.get_foot_positions()
 
             # Construir T_bf: transformaciones de cuerpo al pie
             T_bf = {}
@@ -157,10 +153,7 @@ def main():
 
             for leg_name in leg_names_ordered:
                 # Leer posicion deseada del pie desde foot_sliders
-                x = p.readUserDebugParameter(foot_sliders[leg_name]["x"])
-                y = p.readUserDebugParameter(foot_sliders[leg_name]["y"])
-                z = p.readUserDebugParameter(foot_sliders[leg_name]["z"])
-                p_bf = np.array([x, y, z])
+                p_bf = foot_positions[leg_name]
                 T_bf[leg_name] = spot.WorldToFoot[
                     leg_name
                 ].copy()  # Copiamos la original
@@ -188,7 +181,8 @@ def main():
                         )
 
             p.stepSimulation()
-            time.sleep(1.0 / 240.0)  # Simular a 240 Hz
+            time.sleep(dt)
+            t += dt
     except KeyboardInterrupt:
         print("\n🛑 Simulación detenida por el usuario.")
     finally:
