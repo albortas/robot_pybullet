@@ -2,8 +2,12 @@ import argparse
 import os
 import time
 
+import numpy as np
 import pybullet as p
 import pybullet_data
+
+# Importamos la clase LegIK
+from src.kinematics.LegKinematics import LegIK
 
 
 def main():
@@ -48,7 +52,7 @@ def main():
         urdf_path,
         basePosition=base_position,
         useFixedBase=use_fixed_base,
-        flags=p.URDF_USE_SELF_COLLISION,
+        # flags=p.URDF_USE_SELF_COLLISION,
     )
 
     if robot_id < 0:
@@ -58,63 +62,98 @@ def main():
 
     print("✅ Robot cargado correctamente.")
 
-    # 7 Recopilar articulaciones controlables
-    joint_names = []
-    joint_ids = []
-    sliders = []  # Para guardar los IDs de los sliders
-
+    # Mapeo de nombres de articulaciones a indices
+    joint_name_to_id = {}
     num_joints = p.getNumJoints(robot_id)
-    print(f"🦾 Detectadas {num_joints} articulaciones: ")
-
     for i in range(num_joints):
         joint_info = p.getJointInfo(robot_id, i)
-        joint_name = joint_info[1].decode("utf-8")
-        joint_type = joint_info[2]
+        name = joint_info[1].decode("utf-8")
+        joint_name_to_id[name] = i
 
-        # Solo consideramos articulaciones móviles: revolute o prismatic
-        if joint_type == p.JOINT_REVOLUTE or joint_type == p.JOINT_PRISMATIC:
-            joint_names.append(joint_name)
-            joint_ids.append(i)
+    # Definir las 4 patas con su tipo (LEFT/RIGHT) y offset desde base_link
+    # Estos offset son estimados - ajustados según tu URDF si es necesario
 
-            # Obtener limites (si estan definidos)
-            lower_limit = joint_info[8]
-            upper_limit = joint_info[9]
+    legs = {
+        "FL": {"type": "LEFT", "offset": [0.0915, 0.0394, 0.022]},  # Front Left
+        "FR": {"type": "RIGHT", "offset": [0.0915, -0.0394, 0.022]},  # Front Right
+        "BL": {"type": "LEFT", "offset": [-0.1365, 0.0394, 0.022]},  # Back Left
+        "BR": {"type": "RIGHT", "offset": [-0.1365, -0.0394, 0.022]},  # Back Right
+    }
 
-            # Si no hay limites definidos, usar -pi a pi
-            if lower_limit == 0 and upper_limit == 0:
-                lower_limit = -3.14
-                upper_limit = 3.14
+    # Creamos un IK solver para cada pata
+    ik_solvers = {}
+    for leg_name, leg_info in legs.items():
+        ik_solvers[leg_name] = LegIK(
+            legtype=leg_info["type"],
+            shoulder_length=0.04,  # coxa (ajusta si es necesario)
+            elbow_length=0.1,  # femur
+            wrist_length=0.125,  # tibia
+        )
 
-            # Crear sliders
-            sliders_id = p.addUserDebugParameter(
-                joint_name, lower_limit, upper_limit, 0.0  # valor inicial
-            )
-            sliders.append(sliders_id)
+    # Creamos sliders para posicion de cada pie (X, Y, Z)
+    foot_sliders = {}
+    for leg_name in legs.keys():
+        foot_sliders[leg_name] = {
+            "x": p.addUserDebugParameter(f"{leg_name}_X", -0.2, 0.2, 0.0),
+            "y": p.addUserDebugParameter(f"{leg_name}_Y", -0.2, 0.2, 0.0),
+            "z": p.addUserDebugParameter(f"{leg_name}_Z", -0.3, 0.2, -0.2),
+        }
 
-            print(
-                f"   Slider {len(sliders)}: {joint_name} ({lower_limit:.2f} a {upper_limit:.2f})"
-            )
-
-    print(f"🎛️  {len(sliders)} sliders creados para control manual.")
+    # Mapeo: nombre de pata -> [hip, upper_leg, lower_leg]
+    joint_map = {
+        "FL": [
+            "motor_front_left_hip",
+            "motor_front_left_upper_leg",
+            "motor_front_left_lower_leg",
+        ],
+        "FR": [
+            "motor_front_right_hip",
+            "motor_front_right_upper_leg",
+            "motor_front_right_lower_leg",
+        ],
+        "BL": [
+            "motor_back_left_hip",
+            "motor_back_left_upper_leg",
+            "motor_back_left_lower_leg",
+        ],
+        "BR": [
+            "motor_back_right_hip",
+            "motor_back_right_upper_leg",
+            "motor_back_right_lower_leg",
+        ],
+    }
 
     # 8. Bucle de simulación
-    mode = "rack" if args.rack else "suelo"
+    # mode = "rack" if args.rack else "suelo"
     print("\n▶️  Usa los sliders en la GUI para mover las articulaciones.")
     print("   Presiona Ctrl+C para salir.")
     try:
         while True:
-            # Leer cada slider y aplicar la posicion a la articulación
-            for i, joint_id in enumerate(joint_ids):
-                target_pos = p.readUserDebugParameter(sliders[i])
-                p.setJointMotorControl2(
-                    bodyUniqueId=robot_id,
-                    jointIndex=joint_id,
-                    controlMode=p.POSITION_CONTROL,
-                    targetPosition=target_pos,
-                    force=50.0,  # Fuerza maxima(ajustar si es necesario)
-                    positionGain=0.5,
-                    velocityGain=1.0,
-                )
+            for leg_name in legs.keys():
+                # Leer posicion deseada del pie desde foot_sliders
+                x = p.readUserDebugParameter(foot_sliders[leg_name]["x"])
+                y = p.readUserDebugParameter(foot_sliders[leg_name]["y"])
+                z = p.readUserDebugParameter(foot_sliders[leg_name]["z"])
+
+                # Resolver IK
+                ik_solver = ik_solvers[leg_name]
+                joint_angles = ik_solver.solve([x, y, z])
+
+                # Leer cada slider y aplicar la posicion a la articulación
+                for i, joint_name in enumerate(joint_map[leg_name]):
+                    if joint_name in joint_name_to_id:
+                        joint_id = joint_name_to_id[joint_name]
+                        p.setJointMotorControl2(
+                            robot_id,
+                            joint_id,
+                            p.POSITION_CONTROL,
+                            targetPosition=joint_angles[i],
+                            force=50.0,  # Fuerza maxima(ajustar si es necesario)
+                            positionGain=0.5,
+                            velocityGain=1.0,
+                        )
+                    else:
+                        print(f"⚠️ Articulacion no encontrada: {joint_name}")
 
             p.stepSimulation()
             time.sleep(1.0 / 240.0)  # Simular a 240 Hz
