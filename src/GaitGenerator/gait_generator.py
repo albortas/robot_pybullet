@@ -1,5 +1,7 @@
 import numpy as np
 
+from src.GaitGenerator.bezier import BezierGait
+
 
 class GaitGenerator:
     def __init__(
@@ -24,6 +26,9 @@ class GaitGenerator:
         self.phases = np.zeros(4)  # Fase actual de cada pata
         self.leg_names = ["FL", "FR", "BL", "BR"]
 
+        # Creamos el generador de Bézier
+        self.bezier = BezierGait(dt, step_length, step_height)
+
     def update(self):
         """
         Actualiza la fase de cada pata.
@@ -40,26 +45,16 @@ class GaitGenerator:
         for i, leg_name in enumerate(self.leg_names):
             phase = (self.phases[i] + self.phase_offsets[i]) % 1.0
 
-            if phase < 0.5:
-                # Fase de apoyo: pie en tierra, moviéndose hacia atrás
-                x = -self.step_length * (phase / 0.5)  # De 0 a -step_length
-                z = 0.0
-            else:
-                # Fase de oscilación: pie en aire, moviéndose hacia adelante
-                t = (phase - 0.5) / 0.5  # De 0.0 a 1.0
-                x = -self.step_length + self.step_length * (
-                    2 * t
-                )  # De -step_length a +step_length
-                # Trayectoria semicircular para z
-                z = self.step_height * np.sin(np.pi * t)  # Sube y baja
+            # Obtener posición con Bézier
+            pos = self.bezier.get_foot_position(
+                phase, self.step_length, self.step_height
+            )
 
             # INVERTIR DIRECCIONES PARA QUE EL ROBOT AVANCE
-            x = -x  # <- ¡Esta es la clave!
+            # pos[0] = -pos[0]  # <- ¡Esta es la clave!
 
             # Coordenadas relativas al cuerpo
             # Asumimos que y=0 (no hay movimiento lateral por ahora)
-            foot_positions[leg_name] = np.array(
-                [x, 0.0, -z]
-            )  # Z negativo = hacia abajo
+            foot_positions[leg_name] = pos  # Z negativo = hacia abajo
 
         return foot_positions

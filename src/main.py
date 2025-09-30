@@ -1,4 +1,5 @@
 import argparse
+import copy
 import os
 import time
 
@@ -6,9 +7,9 @@ import numpy as np
 import pybullet as p
 import pybullet_data
 
-from src.GaitGenerator.gait_generator import GaitGenerator
-
 # Importamos la clase LegIK
+from src.GaitGenerator import bezier_gait
+from src.GaitGenerator.bezier_gait import BezierGait  # ¡Ahora usamos el original!
 from src.kinematics.SpotKinematics import SpotModel
 
 
@@ -77,18 +78,16 @@ def main():
 
     # Genedor de paso
     dt = 1.0 / 240.0  # Igual que la simulación
-    gait_gen = GaitGenerator(
-        dt=dt,
-        step_length=0.06,
-        step_height=0.03,
-        # phase_offsets=[0.0, 0.5, 0.5, 0.0],  # Trot
-        phase_offsets=[0.0, 0.25, 0.75, 0.5],  # Walk
-    )
+    bezier_gait = BezierGait(dt=dt, Tswing=0.15)  # Swing time = 0.15s
 
     # Creamos sliders para posición y orientación del cuerpo
-    body_sliders = {
-        "z": p.addUserDebugParameter("Body_Z", -0.25, 0.0, -0.15),
-        "pitch": p.addUserDebugParameter("Pitch", -0.3, 0.3, 0.0),
+    control_sliders = {
+        "step_length": p.addUserDebugParameter("Step Length", -0.1, 0.1, 0.06),
+        "lateral_fraction": p.addUserDebugParameter("Lateral Fraction", -1.0, 1.0, 0.0),
+        "yaw_rate": p.addUserDebugParameter("Yaw Rate", -1.0, 1.0, 0.0),
+        "step_velocity": p.addUserDebugParameter("Step Velocity", 0.1, 1.0, 0.5),
+        "body_z": p.addUserDebugParameter("Body Height", -0.15, 0.1, 0.0),
+        "body_pitch": p.addUserDebugParameter("Body Pitch", -0.3, 0.3, 0.0),
     }
 
     # Mapeo: nombre de pata -> [hip, upper_leg, lower_leg]
@@ -118,6 +117,10 @@ def main():
     # Nombres de patas en el orden para SpotModel.IK()
     leg_names_ordered = ["FL", "FR", "BL", "BR"]
 
+    # Copiar profunda de WorldToFoot para no modificar el original
+    T_bf0 = spot.WorldToFoot
+    T_bf_curr = copy.deepcopy(T_bf0)
+
     # 8. Bucle de simulación
     # mode = "rack" if args.rack else "suelo"
     print("\n▶️  Usa los sliders en la GUI para mover las articulaciones.")
@@ -125,44 +128,40 @@ def main():
     try:
         t = 0
         while True:
-            # Actualizar fase de gait
-            gait_gen.update()
-
-            # Leer posición y orientación del cuerpo
-            pos = np.array(
-                [
-                    0.0,
-                    0.0,
-                    p.readUserDebugParameter(body_sliders["z"]),
-                ]
+            # Leer parametros desde sliders
+            step_length = p.readUserDebugParameter(control_sliders["step_length"])
+            lateral_fraction = p.readUserDebugParameter(
+                control_sliders["lateral_fraction"]
             )
-            orn = np.array(
-                [
-                    0.0,
-                    p.readUserDebugParameter(body_sliders["pitch"]),
-                    0.0,
-                ]
+            yaw_rate = p.readUserDebugParameter(control_sliders["yaw_rate"])
+            step_velocity = p.readUserDebugParameter(control_sliders["step_velocity"])
+            body_z = p.readUserDebugParameter(control_sliders["body_z"])
+            body_pitch = p.readUserDebugParameter(control_sliders["body_pitch"])
+
+            # Posicion y orientación del cuerpo
+            pos = np.array([0.0, 0.0, body_z])
+            orn = np.array([0.0, body_pitch, 0.0])
+
+            # Simular contactos (1 = en tierra, 0 = en aire)
+            # En mode rack no hay contacto real, así que lo simulamos
+            contacts = [1, 1, 1, 1]  # Todos en tierra (ajustable)
+
+            # Generar trayectorias con BezierGait
+            T_bf = bezier_gait.GenerateTrajectory(
+                L=step_length,
+                LateralFraction=lateral_fraction,
+                YawRate=yaw_rate,
+                vel=step_velocity,
+                T_bf_=T_bf0,
+                T_bf_curr=T_bf_curr,
+                clearance_height=0.04,
+                penetration_depth=0.005,
+                contacts=contacts,
+                dt=dt,
             )
 
-            # Obtener posiciones deseadas de pies (relativas al cuerpo)
-            foot_positions = gait_gen.get_foot_positions()
-
-            # Construir T_bf: transformaciones de cuerpo al pie
-            T_bf = {}
-            Rb = np.eye(3)  # Por simplicidad, no rotamos los pies localmente
-
-            for leg_name in leg_names_ordered:
-                # Leer posicion deseada del pie desde foot_sliders
-                p_bf = foot_positions[leg_name]
-                T_bf[leg_name] = spot.WorldToFoot[
-                    leg_name
-                ].copy()  # Copiamos la original
-                # Reemplazamos solo la parte de traslación
-                T_bf[leg_name][0:3, 3] = (
-                    p_bf
-                    + spot.WorldToFoot[leg_name][0:3, 3]
-                    - np.array([0, 0, -spot.height])
-                )
+            # Acualizar T_bf_curr para la proxima iteración
+            T_bf_curr = copy.deepcopy(T_bf)
 
             # Calcular cinemática inversa completa
             joint_angles = spot.IK(orn, pos, T_bf)  # ¡4 x 3!
